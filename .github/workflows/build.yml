@@ -3,10 +3,10 @@ name: Build APK
 on:
   push:
     branches: [main, master]
-  workflow_dispatch:
+  workflow_dispatch: # lets you trigger a build manually from the Actions tab
 
 permissions:
-  contents: write
+  contents: write # needed to publish the APK as a GitHub Release
 
 jobs:
   build:
@@ -19,9 +19,13 @@ jobs:
           distribution: temurin
           java-version: "17"
 
+      # GitHub's Ubuntu runners already include the Android SDK, so no setup-android step.
       - uses: gradle/actions/setup-gradle@v4
         with:
           gradle-version: "8.9"
+
+      - name: Run unit tests
+        run: gradle testDebugUnitTest --no-daemon --stacktrace
 
       - name: Build debug APK
         run: gradle assembleDebug --no-daemon --stacktrace
@@ -29,11 +33,13 @@ jobs:
       - name: Rename APK
         run: cp app/build/outputs/apk/debug/app-debug.apk FitTrack.apk
 
+      # Zipped copy, visible on the workflow run page (needs GitHub login to download)
       - uses: actions/upload-artifact@v4
         with:
           name: FitTrack-apk
           path: FitTrack.apk
 
+      # Direct .apk download link on the repo's Releases page — easiest from a phone
       - uses: softprops/action-gh-release@v2
         with:
           tag_name: build-${{ github.run_number }}

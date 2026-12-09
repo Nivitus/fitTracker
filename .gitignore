@@ -1,0 +1,19 @@
+# Gradle / Android build outputs
+.gradle/
+build/
+*/build/
+local.properties
+*.apk
+*.aab
+
+# IDEs
+.idea/
+*.iml
+.vscode/
+
+# OS
+.DS_Store
+Thumbs.db
+
+# Python
+__pycache__/
