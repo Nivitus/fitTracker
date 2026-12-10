@@ -358,12 +358,22 @@ fun <T> ChoiceRow(options: List<T>, selected: T?, label: (T) -> String, onSelect
     }
 }
 
-/** Simple line chart, used for the weight trend. */
+/**
+ * Line chart with optional trend line (e.g. 7-day average). Both series share the same scale.
+ * Raw points are drawn faint when a trend is shown, so the trend is what the eye follows.
+ */
 @Composable
-fun LineChart(values: List<Double>, color: Color, modifier: Modifier = Modifier) {
+fun LineChart(
+    values: List<Double>,
+    color: Color,
+    modifier: Modifier = Modifier,
+    trend: List<Double>? = null,
+    trendColor: Color = color,
+) {
     if (values.size < 2) return
-    val min = values.min()
-    val max = values.max()
+    val all = values + (trend ?: emptyList())
+    val min = all.min()
+    val max = all.max()
     val range = if (max - min > 0) max - min else 1.0
     val gridColor = MaterialTheme.colorScheme.outlineVariant
     Canvas(modifier) {
@@ -372,14 +382,97 @@ fun LineChart(values: List<Double>, color: Color, modifier: Modifier = Modifier)
         listOf(0f, size.height / 2, size.height).forEach { gy ->
             drawLine(gridColor, Offset(0f, gy), Offset(size.width, gy), strokeWidth = 1.dp.toPx())
         }
+        val rawAlpha = if (trend != null) 0.35f else 1f
         val path = Path()
-        values.forEachIndexed { i, v ->
-            val x = i * stepX
-            if (i == 0) path.moveTo(x, y(v)) else path.lineTo(x, y(v))
-        }
-        drawPath(path, color, style = Stroke(width = 3.dp.toPx(), cap = StrokeCap.Round))
-        values.forEachIndexed { i, v ->
-            drawCircle(color, radius = 4.dp.toPx(), center = Offset(i * stepX, y(v)))
+        values.forEachIndexed { i, v -> if (i == 0) path.moveTo(i * stepX, y(v)) else path.lineTo(i * stepX, y(v)) }
+        drawPath(path, color.copy(alpha = rawAlpha), style = Stroke(width = 2.dp.toPx(), cap = StrokeCap.Round))
+        values.forEachIndexed { i, v -> drawCircle(color.copy(alpha = rawAlpha), radius = 3.dp.toPx(), center = Offset(i * stepX, y(v))) }
+        if (trend != null && trend.size == values.size) {
+            val t = Path()
+            trend.forEachIndexed { i, v -> if (i == 0) t.moveTo(i * stepX, y(v)) else t.lineTo(i * stepX, y(v)) }
+            drawPath(t, trendColor, style = Stroke(width = 3.5.dp.toPx(), cap = StrokeCap.Round))
         }
     }
 }
+
+/** Ring gauge with text in the middle (body fat %, etc.). */
+@Composable
+fun RingGauge(
+    fraction: Float,
+    color: Color,
+    centerText: String,
+    caption: String,
+    modifier: Modifier = Modifier,
+    ringSize: Dp = 132.dp,
+) {
+    val animated by animateFloatAsState(fraction.coerceIn(0f, 1f), tween(800), label = "gauge")
+    val track = MaterialTheme.colorScheme.surfaceVariant
+    Box(modifier.size(ringSize), contentAlignment = Alignment.Center) {
+        Canvas(Modifier.size(ringSize)) {
+            val stroke = 12.dp.toPx()
+            val inset = stroke / 2
+            val arcSize = Size(size.width - stroke, size.height - stroke)
+            drawArc(track, 135f, 270f, false, Offset(inset, inset), arcSize, style = Stroke(stroke, cap = StrokeCap.Round))
+            if (animated > 0f) {
+                drawArc(color, 135f, 270f * animated, false, Offset(inset, inset), arcSize,
+                    style = Stroke(stroke, cap = StrokeCap.Round))
+            }
+        }
+        Column(horizontalAlignment = Alignment.CenterHorizontally) {
+            Text(centerText, style = MaterialTheme.typography.headlineSmall)
+            Text(caption, style = MaterialTheme.typography.bodySmall, color = MaterialTheme.colorScheme.onSurfaceVariant)
+        }
+    }
+}
+
+/** Small rounded label, e.g. "Estimated" / "Measured". */
+@Composable
+fun Badge(text: String, color: Color, modifier: Modifier = Modifier) {
+    Box(
+        modifier
+            .clip(RoundedCornerShape(50))
+            .background(color.copy(alpha = 0.15f))
+            .padding(horizontal = 10.dp, vertical = 3.dp)
+    ) {
+        Text(text, style = MaterialTheme.typography.labelMedium, color = color)
+    }
+}
+
+/** Compact metric: big value, small label underneath. */
+@Composable
+fun StatTile(value: String, label: String, modifier: Modifier = Modifier, valueColor: Color = Color.Unspecified) {
+    Column(modifier, horizontalAlignment = Alignment.CenterHorizontally) {
+        Text(value, style = MaterialTheme.typography.titleMedium,
+            color = if (valueColor == Color.Unspecified) MaterialTheme.colorScheme.onSurface else valueColor,
+            textAlign = TextAlign.Center)
+        Text(label, style = MaterialTheme.typography.bodySmall, color = MaterialTheme.colorScheme.onSurfaceVariant,
+            textAlign = TextAlign.Center)
+    }
+}
+
+@Composable
+fun ConfirmDialog(
+    title: String,
+    text: String,
+    confirmLabel: String,
+    onConfirm: () -> Unit,
+    onDismiss: () -> Unit,
+    destructive: Boolean = false,
+) {
+    androidx.compose.material3.AlertDialog(
+        onDismissRequest = onDismiss,
+        title = { Text(title) },
+        text = { Text(text) },
+        confirmButton = {
+            androidx.compose.material3.TextButton(onClick = onConfirm) {
+                Text(confirmLabel, color = if (destructive) MaterialTheme.colorScheme.error else MaterialTheme.colorScheme.primary)
+            }
+        },
+        dismissButton = { androidx.compose.material3.TextButton(onClick = onDismiss) { Text("Cancel") } },
+    )
+}
+
+/** Display name for a log entry, including how it was cooked. */
+fun entryTitle(name: String, prepLabel: String?): String =
+    if (prepLabel.isNullOrBlank() || prepLabel == "Raw" || prepLabel == "Plain" || prepLabel == "Dry / Raw") name
+    else "$name · $prepLabel"

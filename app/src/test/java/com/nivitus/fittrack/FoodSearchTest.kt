@@ -4,6 +4,7 @@ import com.nivitus.fittrack.data.food.FoodSearch
 import com.nivitus.fittrack.data.food.InMemoryFoodDataSource
 import com.nivitus.fittrack.data.model.FoodItem
 import com.nivitus.fittrack.data.model.Nutrients
+import com.nivitus.fittrack.data.model.Preparation
 import org.junit.Assert.assertEquals
 import org.junit.Assert.assertNull
 import org.junit.Assert.assertTrue
@@ -11,7 +12,10 @@ import org.junit.Test
 
 class FoodSearchTest {
 
-    private fun food(name: String) = FoodItem(name, name, "test", Nutrients(kcal = 100.0))
+    private fun food(name: String, preps: List<Preparation> = emptyList()) =
+        FoodItem(name, name, "test", Nutrients(kcal = 100.0), preparations = preps)
+
+    private val grilled = Preparation("Grilled / Tandoori", 0.72, 0.0)
 
     private val source = InMemoryFoodDataSource(
         listOf(
@@ -20,6 +24,9 @@ class FoodSearchTest {
             food("Lemon rice (Pulihora, Chitranna)"),
             food("Rice flakes (Chiwda/Aval)"),
             food("Paneer pulao"),
+            food("Egg, whole", listOf(Preparation("Boiled / Poached", 1.0, 0.0))),
+            food("Chicken breast (skinless)", listOf(Preparation("Raw", 1.0, 0.0), grilled)),
+            food("Soya chikki"),
         )
     )
 
@@ -37,13 +44,42 @@ class FoodSearchTest {
 
     @Test
     fun searchIsCaseAndPunctuationInsensitive() {
-        val results = source.searchSync("DAHI-CHAWAL")
-        assertTrue(results.any { it.name.startsWith("Curd rice") })
+        assertTrue(source.searchSync("DAHI-CHAWAL").any { it.name.startsWith("Curd rice") })
     }
 
     @Test
     fun blankQuery_returnsNothing() {
         assertTrue(source.searchSync("   ").isEmpty())
+    }
+
+    @Test
+    fun synonyms_findEnglishNames() {
+        assertEquals("Egg, whole", source.searchSync("anda").first().name)
+        assertTrue(source.searchSync("murgh").any { it.name.startsWith("Chicken") })
+    }
+
+    @Test
+    fun typos_areTolerated_andCloserTyposRankHigher() {
+        assertEquals("Chicken breast (skinless)", source.searchSync("chiken").first().name)
+        assertTrue(source.searchSync("panner").any { it.name == "Paneer pulao" })
+    }
+
+    @Test
+    fun cookingWords_matchPreparations_andAreOptional() {
+        assertEquals("Chicken breast (skinless)", source.searchSync("grilled chicken").first().name)
+        assertEquals(grilled, FoodSearch.suggestedPreparation("grilled chicken", listOf(grilled)))
+        assertTrue(source.searchSync("boiled egg").any { it.name == "Egg, whole" })
+    }
+
+    @Test
+    fun shortWords_needExactMatch() {
+        assertNull(FoodSearch.fuzzyDistance("dal", listOf("dad")))
+    }
+
+    @Test
+    fun editDistance_basic() {
+        assertEquals(1, FoodSearch.editDistance("chiken", "chicken"))
+        assertEquals(0, FoodSearch.editDistance("roti", "roti"))
     }
 
     @Test

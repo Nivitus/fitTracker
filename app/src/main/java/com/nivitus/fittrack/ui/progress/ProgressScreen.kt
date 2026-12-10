@@ -2,6 +2,7 @@ package com.nivitus.fittrack.ui.progress
 
 import androidx.compose.foundation.Canvas
 import androidx.compose.foundation.layout.Arrangement
+import androidx.compose.foundation.layout.Box
 import androidx.compose.foundation.layout.Column
 import androidx.compose.foundation.layout.PaddingValues
 import androidx.compose.foundation.layout.Row
@@ -10,20 +11,22 @@ import androidx.compose.foundation.layout.fillMaxSize
 import androidx.compose.foundation.layout.fillMaxWidth
 import androidx.compose.foundation.layout.height
 import androidx.compose.foundation.layout.padding
-import androidx.compose.foundation.layout.width
 import androidx.compose.foundation.lazy.LazyColumn
 import androidx.compose.foundation.lazy.items
 import androidx.compose.material.icons.Icons
+import androidx.compose.material.icons.filled.Add
 import androidx.compose.material.icons.filled.Delete
 import androidx.compose.material3.Button
+import androidx.compose.material3.CircularProgressIndicator
 import androidx.compose.material3.Icon
 import androidx.compose.material3.IconButton
 import androidx.compose.material3.MaterialTheme
 import androidx.compose.material3.Text
 import androidx.compose.runtime.Composable
+import androidx.compose.runtime.collectAsState
 import androidx.compose.runtime.getValue
 import androidx.compose.runtime.mutableStateOf
-import androidx.compose.runtime.saveable.rememberSaveable
+import androidx.compose.runtime.remember
 import androidx.compose.runtime.setValue
 import androidx.compose.ui.Alignment
 import androidx.compose.ui.Modifier
@@ -33,15 +36,22 @@ import androidx.compose.ui.geometry.Size
 import androidx.compose.ui.graphics.PathEffect
 import androidx.compose.ui.text.style.TextAlign
 import androidx.compose.ui.unit.dp
+import com.nivitus.fittrack.data.model.BodyEntry
+import com.nivitus.fittrack.domain.BodyComposition
+import com.nivitus.fittrack.domain.CalorieCalculator
+import com.nivitus.fittrack.domain.Trends
 import com.nivitus.fittrack.ui.AppViewModel
+import com.nivitus.fittrack.ui.components.BodyEntryDialog
+import com.nivitus.fittrack.ui.components.ConfirmDialog
 import com.nivitus.fittrack.ui.components.LineChart
-import com.nivitus.fittrack.ui.components.NumberField
 import com.nivitus.fittrack.ui.components.SectionCard
 import com.nivitus.fittrack.ui.components.SectionTitle
+import com.nivitus.fittrack.ui.components.StatTile
 import com.nivitus.fittrack.ui.components.fmt
 import com.nivitus.fittrack.ui.components.fmtInt
 import com.nivitus.fittrack.ui.theme.NutrientColors
 import com.nivitus.fittrack.ui.today
+import com.nivitus.fittrack.ui.totalsFor
 import java.time.LocalDate
 import java.time.format.DateTimeFormatter
 import java.time.format.TextStyle
@@ -50,15 +60,32 @@ import kotlin.math.abs
 
 @Composable
 fun ProgressScreen(vm: AppViewModel) {
-    val weights = vm.weights.toList()
-    val start = weights.firstOrNull()?.kg
-    val current = weights.lastOrNull()?.kg
-    val target = vm.targets?.targetWeightKg
-    val kcalTarget = vm.targets?.kcal ?: 0
-    val days = (6 downTo 0).map { LocalDate.now().minusDays(it.toLong()) }
-    val dayTotals = days.map { vm.totalsFor(it.toString()) }
-    val loggedDays = dayTotals.filter { it.kcal > 0 }
-    var input by rememberSaveable { mutableStateOf("") }
+    val profile by vm.profile.collectAsState()
+    val body by vm.body.collectAsState()
+    val log by vm.log.collectAsState()
+    var editing by remember { mutableStateOf<BodyEntry?>(null) }
+    var confirmDelete by remember { mutableStateOf<String?>(null) }
+
+    val p = profile
+    if (p == null) {
+        Box(Modifier.fillMaxSize(), contentAlignment = Alignment.Center) { CircularProgressIndicator() }
+        return
+    }
+    val details = p.details
+    val now = LocalDate.now()
+    val weights = body.filter { it.weightKg != null }.map { LocalDate.parse(it.date) to (it.weightKg ?: 0.0) }
+    val recentWeights = weights.takeLast(30)
+    val trend = Trends.movingAverage(weights).takeLast(30)
+    val start = weights.firstOrNull()?.second
+    val current = weights.lastOrNull()?.second
+    val targetWeight = p.targets.targetWeightKg
+    val days = (6 downTo 0).map { now.minusDays(it.toLong()) }
+    val dayTotals = days.map { totalsFor(log, it.toString()) }
+    val tdee = CalorieCalculator.breakdown(details).tdee
+    val summary = Trends.weeklySummary(dayTotals, p.targets.kcal, p.targets.protein, tdee, weights, now)
+    val snapshot = BodyComposition.current(details, body)
+    val series = BodyComposition.series(details, body)
+    val todayEntry = body.firstOrNull { it.date == today() }
 
     LazyColumn(
         Modifier.fillMaxSize(),
@@ -66,75 +93,77 @@ fun ProgressScreen(vm: AppViewModel) {
         verticalArrangement = Arrangement.spacedBy(12.dp),
     ) {
         item {
-            Text("Progress", style = MaterialTheme.typography.headlineSmall, modifier = Modifier.padding(horizontal = 4.dp))
+            Row(verticalAlignment = Alignment.CenterVertically, modifier = Modifier.padding(horizontal = 4.dp)) {
+                Column(Modifier.weight(1f)) {
+                    Text("Progress", style = MaterialTheme.typography.headlineSmall)
+                    Text(details.name, style = MaterialTheme.typography.bodyMedium, color = MaterialTheme.colorScheme.onSurfaceVariant)
+                }
+                Button(onClick = { editing = todayEntry ?: BodyEntry(today(), weightKg = current) }) {
+                    Icon(Icons.Filled.Add, contentDescription = null)
+                    Text(if (todayEntry == null) " Log today" else " Edit today")
+                }
+            }
         }
 
-        // ---- Weight ----
+        // ---------- Weight ----------
+        item { SectionTitle("Weight") }
         item {
             SectionCard {
-                Text("Today's weight", style = MaterialTheme.typography.titleMedium)
-                Spacer(Modifier.height(8.dp))
-                Row(verticalAlignment = Alignment.CenterVertically) {
-                    NumberField(input, { input = it.take(5) }, "Weight", Modifier.weight(1f), suffix = "kg")
-                    Spacer(Modifier.width(12.dp))
-                    val kg = input.toDoubleOrNull()
-                    Button(
-                        onClick = { if (kg != null) { vm.logWeight(kg); input = "" } },
-                        enabled = kg != null && kg in 25.0..300.0,
-                        modifier = Modifier.height(56.dp),
-                    ) { Text("Save") }
-                }
-                Text(
-                    "Weigh yourself at the same time each day, e.g. after waking up. Your calorie estimate updates automatically.",
-                    style = MaterialTheme.typography.bodySmall,
-                    color = MaterialTheme.colorScheme.onSurfaceVariant,
-                    modifier = Modifier.padding(top = 8.dp),
-                )
-            }
-        }
-
-        if (start != null && current != null) {
-            item {
-                SectionCard {
+                if (start == null || current == null) {
+                    Text("No weigh-ins yet. Tap \"Log today\" to add your weight.", style = MaterialTheme.typography.bodyMedium)
+                } else {
                     Row(Modifier.fillMaxWidth(), horizontalArrangement = Arrangement.SpaceEvenly) {
-                        WeightStat("Start", "${fmt(start)} kg")
-                        WeightStat("Current", "${fmt(current)} kg")
+                        StatTile("${fmt(current)} kg", "Current")
                         val change = current - start
-                        WeightStat("Change", (if (change > 0) "+" else "") + "${fmt(change)} kg")
-                        if (target != null) WeightStat("To goal", "${fmt(abs(current - target))} kg")
+                        StatTile((if (change > 0) "+" else "") + "${fmt(change)} kg", "Since start")
+                        summary.weightChangeKg?.let { StatTile((if (it > 0) "+" else "") + "${fmt(it)} kg", "This week (avg)") }
+                        if (targetWeight != null) StatTile("${fmt(abs(current - targetWeight))} kg", "To goal")
                     }
-                    if (weights.size >= 2) {
-                        Spacer(Modifier.height(16.dp))
-                        val recent = weights.takeLast(30)
-                        Text("${fmt(recent.maxOf { it.kg })} kg", style = MaterialTheme.typography.labelSmall,
-                            color = MaterialTheme.colorScheme.onSurfaceVariant)
+                    if (recentWeights.size >= 2) {
+                        Spacer(Modifier.height(12.dp))
                         LineChart(
-                            recent.map { it.kg },
+                            recentWeights.map { it.second },
                             MaterialTheme.colorScheme.primary,
                             Modifier.fillMaxWidth().height(140.dp).padding(vertical = 6.dp),
+                            trend = trend.map { it.second },
+                            trendColor = MaterialTheme.colorScheme.primary,
                         )
-                        Text("${fmt(recent.minOf { it.kg })} kg", style = MaterialTheme.typography.labelSmall,
-                            color = MaterialTheme.colorScheme.onSurfaceVariant)
+                        Text(
+                            "Bold line = 7-day average. Daily weight swings 1–2 kg with water and food; the average shows the real direction.",
+                            style = MaterialTheme.typography.bodySmall,
+                            color = MaterialTheme.colorScheme.onSurfaceVariant,
+                        )
                     }
                 }
             }
         }
 
-        // ---- Calories this week ----
+        // ---------- Body fat ----------
+        item { SectionTitle("Body fat") }
+        item {
+            SectionCard {
+                BodyFatSummary(snapshot, details.sex, showDetails = false)
+                Spacer(Modifier.height(12.dp))
+                BodyFatTrend(series)
+            }
+        }
+
+        // ---------- This week ----------
         item { SectionTitle("Last 7 days") }
         item {
             SectionCard {
                 Row(Modifier.fillMaxWidth(), horizontalArrangement = Arrangement.SpaceEvenly) {
-                    WeightStat("Avg calories", if (loggedDays.isEmpty()) "–" else fmtInt(loggedDays.map { it.kcal }.average()))
-                    WeightStat("Avg protein", if (loggedDays.isEmpty()) "–" else "${fmtInt(loggedDays.map { it.protein }.average())} g")
-                    WeightStat("Days logged", "${loggedDays.size}/7")
+                    StatTile(summary.avgKcal?.let { fmtInt(it) } ?: "–", "Avg kcal")
+                    StatTile(summary.avgProtein?.let { "${fmtInt(it)} g" } ?: "–", "Avg protein")
+                    StatTile("${summary.proteinGoalDays}/${summary.daysLogged}", "Protein goal hit")
+                    StatTile("${summary.daysLogged}/7", "Days logged")
                 }
                 Spacer(Modifier.height(16.dp))
-                CalorieBars(dayTotals.map { it.kcal }, kcalTarget)
+                CalorieBars(dayTotals.map { it.kcal }, p.targets.kcal)
                 Row(Modifier.fillMaxWidth()) {
                     days.forEach { d ->
                         Text(
-                            if (d.toString() == today()) "Today" else d.dayOfWeek.getDisplayName(TextStyle.SHORT, Locale.getDefault()),
+                            if (d == now) "Today" else d.dayOfWeek.getDisplayName(TextStyle.SHORT, Locale.getDefault()),
                             style = MaterialTheme.typography.labelSmall,
                             color = MaterialTheme.colorScheme.onSurfaceVariant,
                             textAlign = TextAlign.Center,
@@ -142,41 +171,76 @@ fun ProgressScreen(vm: AppViewModel) {
                         )
                     }
                 }
-                Text(
-                    "Dashed line = your daily target ($kcalTarget kcal)",
-                    style = MaterialTheme.typography.bodySmall,
-                    color = MaterialTheme.colorScheme.onSurfaceVariant,
-                    modifier = Modifier.padding(top = 8.dp),
-                )
+                summary.estimatedBalanceKcal?.let { bal ->
+                    val fatKg = summary.estimatedFatKg ?: 0.0
+                    Spacer(Modifier.height(12.dp))
+                    Text(
+                        if (bal < 0) "Estimated deficit: ${fmtInt(-bal)} kcal ≈ ${fmt(-fatKg)} kg of fat"
+                        else "Estimated surplus: ${fmtInt(bal)} kcal ≈ ${fmt(fatKg)} kg of fat",
+                        style = MaterialTheme.typography.titleSmall,
+                    )
+                    Text(
+                        "Over the ${summary.daysLogged} logged days, vs your estimated burn of ${fmtInt(tdee)} kcal/day. Uses ~7,700 kcal per kg of body fat, " +
+                            "a rough guide: real loss is usually slower, because metabolism adapts, and early drops are mostly water.",
+                        style = MaterialTheme.typography.bodySmall,
+                        color = MaterialTheme.colorScheme.onSurfaceVariant,
+                    )
+                }
             }
         }
 
-        // ---- History ----
-        if (weights.isNotEmpty()) {
-            item { SectionTitle("Weight history") }
-            items(weights.reversed().take(30), key = { it.date }) { w ->
+        // ---------- History ----------
+        if (body.isNotEmpty()) {
+            item { SectionTitle("History") }
+            items(body.reversed().take(60), key = { it.date }) { e ->
+                val bf = BodyComposition.current(details, body.filter { it.date <= e.date })
                 Row(Modifier.fillMaxWidth().padding(start = 4.dp), verticalAlignment = Alignment.CenterVertically) {
-                    Text(
-                        LocalDate.parse(w.date).format(DateTimeFormatter.ofPattern("EEE, d MMM", Locale.getDefault())),
-                        modifier = Modifier.weight(1f),
-                        style = MaterialTheme.typography.bodyMedium,
-                    )
-                    Text("${fmt(w.kg)} kg", style = MaterialTheme.typography.labelLarge)
-                    IconButton(onClick = { vm.deleteWeight(w.date) }) {
-                        Icon(Icons.Filled.Delete, contentDescription = "Delete weight for ${w.date}",
-                            tint = MaterialTheme.colorScheme.onSurfaceVariant)
+                    Column(Modifier.weight(1f)) {
+                        Text(
+                            LocalDate.parse(e.date).format(DateTimeFormatter.ofPattern("EEE, d MMM", Locale.getDefault())),
+                            style = MaterialTheme.typography.bodyMedium,
+                        )
+                        Text(
+                            listOfNotNull(
+                                e.waistCm?.let { "waist ${fmt(it)} cm" },
+                                e.neckCm?.let { "neck ${fmt(it)} cm" },
+                                e.hipCm?.let { "hip ${fmt(it)} cm" },
+                                e.measuredBodyFatPct?.let { "measured ${fmt(it)}%" } ?: "~${fmt(bf.result.percent)}% fat (est.)",
+                            ).joinToString(" · "),
+                            style = MaterialTheme.typography.bodySmall,
+                            color = MaterialTheme.colorScheme.onSurfaceVariant,
+                        )
+                    }
+                    e.weightKg?.let { Text("${fmt(it)} kg", style = MaterialTheme.typography.labelLarge) }
+                    IconButton(onClick = { editing = e }) {
+                        Text("✏️")
+                    }
+                    IconButton(onClick = { confirmDelete = e.date }) {
+                        Icon(Icons.Filled.Delete, contentDescription = "Delete ${e.date}", tint = MaterialTheme.colorScheme.onSurfaceVariant)
                     }
                 }
             }
         }
     }
-}
 
-@Composable
-private fun WeightStat(label: String, value: String) {
-    Column(horizontalAlignment = Alignment.CenterHorizontally) {
-        Text(value, style = MaterialTheme.typography.titleMedium)
-        Text(label, style = MaterialTheme.typography.bodySmall, color = MaterialTheme.colorScheme.onSurfaceVariant)
+    editing?.let { e ->
+        BodyEntryDialog(
+            initial = e,
+            sex = details.sex,
+            title = if (e.date == today()) "Today's weight & measurements" else "Edit ${e.date}",
+            onSave = { vm.saveBodyEntry(it); editing = null },
+            onDismiss = { editing = null },
+        )
+    }
+    confirmDelete?.let { date ->
+        ConfirmDialog(
+            title = "Delete entry?",
+            text = "Delete the weight and measurements for $date?",
+            confirmLabel = "Delete",
+            destructive = true,
+            onConfirm = { vm.deleteBodyEntry(date); confirmDelete = null },
+            onDismiss = { confirmDelete = null },
+        )
     }
 }
 

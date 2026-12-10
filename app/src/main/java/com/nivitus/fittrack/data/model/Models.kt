@@ -32,17 +32,30 @@ data class Nutrients(
     }
 }
 
-/** A named portion, e.g. "chapati" = 36 g. */
+/** A named portion, e.g. "chapati" = 36 g. For foods with cooking methods, grams are RAW weight. */
 data class Serving(val label: String, val grams: Double)
 
-/** A food from any data source. Nutrients are always per 100 g so sources are interchangeable. */
+/**
+ * A cooking method for a raw ingredient.
+ * yieldFactor = cooked weight ÷ raw weight (grilled chicken ≈ 0.72, boiled rice ≈ 2.6).
+ * addedFatPer100gRaw = oil/ghee absorbed, in grams per 100 g of raw food.
+ */
+data class Preparation(val label: String, val yieldFactor: Double, val addedFatPer100gRaw: Double)
+
+/** Where a food comes from; affects badges and what the user may edit. */
+enum class FoodKind { DATABASE, CUSTOM, RECIPE, EDITED }
+
+/** A food from any data source. Nutrients are always per 100 g (raw weight if it has preparations). */
 data class FoodItem(
-    val id: String,          // namespaced by source, e.g. "indb:ASC096", "basic:003"
+    val id: String,          // namespaced: "indb:ASC096", "base:egg_whole", "custom:12", "recipe:3"
     val name: String,
     val source: String,      // human-readable source name shown in the UI
     val per100g: Nutrients,
     val servings: List<Serving> = emptyList(),
     val warning: String? = null, // data-quality flag, e.g. "fried"
+    val preparations: List<Preparation> = emptyList(),
+    val kind: FoodKind = FoodKind.DATABASE,
+    val gramsKnown: Boolean = true, // false for custom foods entered "per portion" without a weight
 ) {
     fun nutrientsFor(grams: Double): Nutrients = per100g * (grams / 100.0)
 }
@@ -54,7 +67,6 @@ enum class MealType(val label: String, val emoji: String) {
     DINNER("Dinner", "🍽️");
 
     companion object {
-        /** Sensible default meal for the current hour. */
         fun forHour(hour: Int): MealType = when (hour) {
             in 4..10 -> BREAKFAST
             in 11..15 -> LUNCH
@@ -67,23 +79,33 @@ enum class MealType(val label: String, val emoji: String) {
 }
 
 /**
- * One thing the user ate. Stores a SNAPSHOT of the nutrients, so history never changes
+ * One thing a user ate. Stores a SNAPSHOT of the nutrients, so history never changes
  * when the food database is updated or replaced.
  */
 data class LogEntry(
     val id: Long,
     val date: String,        // yyyy-MM-dd
     val meal: MealType,
-    val foodId: String?,     // null for custom foods
+    val foodId: String?,
     val name: String,
     val source: String,
-    val quantity: Double,    // e.g. 2.0
+    val quantity: Double,
     val unitLabel: String,   // e.g. "chapati" or "g"
-    val grams: Double,
+    val grams: Double,       // as weighed by the user (see weighedCooked)
     val nutrients: Nutrients,
+    val prepLabel: String? = null,
+    val weighedCooked: Boolean = false,
 )
 
-data class WeightEntry(val date: String, val kg: Double)
+/** One day's body record for a profile. Any field may be missing. */
+data class BodyEntry(
+    val date: String,
+    val weightKg: Double? = null,
+    val waistCm: Double? = null,
+    val neckCm: Double? = null,
+    val hipCm: Double? = null,
+    val measuredBodyFatPct: Double? = null, // from DEXA, smart scale, calipers...
+)
 
 enum class Sex(val label: String) { MALE("Male"), FEMALE("Female") }
 
@@ -102,6 +124,7 @@ enum class Goal(val label: String, val description: String, val kcalDelta: Int) 
     GAIN("Build muscle", "Lean bulk, small surplus", 300),
 }
 
+/** Body details used by the calculators. */
 data class UserProfile(
     val name: String,
     val sex: Sex,
@@ -112,7 +135,7 @@ data class UserProfile(
     val goal: Goal,
 )
 
-/** What the user aims for each day. Custom flags mean "user overrode the recommendation". */
+/** What a user aims for each day. Custom flags mean "user overrode the recommendation". */
 data class Targets(
     val kcal: Int,
     val protein: Int,
@@ -121,5 +144,52 @@ data class Targets(
     val targetWeightKg: Double? = null,
 )
 
+/** A user of the app: details + targets. Each profile's data is stored separately. */
+data class Profile(
+    val id: Long,
+    val details: UserProfile,
+    val targets: Targets,
+)
+
 /** Targets derived from calories + protein. */
 data class MacroTargets(val carbs: Int, val fat: Int, val fibre: Int, val sugarMax: Int)
+
+/** A user-created food, or an edited copy of a database food (overridesId set). */
+data class CustomFood(
+    val id: Long,
+    val name: String,
+    val servingLabel: String,
+    val servingGrams: Double?,    // null = weight unknown, log by portion only
+    val perServing: Nutrients,
+    val overridesId: String? = null,
+)
+
+data class RecipeIngredient(
+    val foodId: String?,
+    val name: String,
+    val grams: Double,
+    val nutrients: Nutrients,     // snapshot for this amount
+)
+
+/** Home recipe: ingredients ÷ servings. cookedWeightG lets the user log by cooked grams too. */
+data class Recipe(
+    val id: Long,
+    val name: String,
+    val servings: Int,
+    val cookedWeightG: Double?,
+    val ingredients: List<RecipeIngredient>,
+) {
+    val total: Nutrients get() = ingredients.fold(Nutrients.ZERO) { acc, i -> acc + i.nutrients }
+    val rawWeightG: Double get() = ingredients.sumOf { it.grams }
+}
+
+/** Remembers how a profile last logged a food: drives "recent" and "remember last portion". */
+data class FoodUsage(
+    val foodId: String,
+    val lastQuantity: Double,
+    val lastUnit: String,
+    val lastPrep: String?,
+    val lastWeighedCooked: Boolean,
+    val lastUsed: Long,
+    val useCount: Int,
+)

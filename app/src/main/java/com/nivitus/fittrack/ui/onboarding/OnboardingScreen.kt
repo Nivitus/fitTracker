@@ -74,25 +74,43 @@ private val introPages = listOf(
         "Get a daily calorie target made for your body, and see at a glance how today's eating compares."),
 )
 
+/**
+ * First-run onboarding, also used for "Add new user" ([addingUser] skips the intro and can be cancelled).
+ */
 @Composable
-fun OnboardingScreen(onFinish: (UserProfile, Int) -> Unit) {
-    var stage by rememberSaveable { mutableStateOf(Stage.INTRO) }
+fun OnboardingScreen(
+    onFinish: (UserProfile, Int, Double?) -> Unit,
+    addingUser: Boolean = false,
+    onCancel: (() -> Unit)? = null,
+) {
+    var stage by rememberSaveable { mutableStateOf(if (addingUser) Stage.DETAILS else Stage.INTRO) }
     var profile by remember { mutableStateOf<UserProfile?>(null) }
+    var waist by rememberSaveable { mutableStateOf<Double?>(null) }
 
     BackHandler(enabled = stage != Stage.INTRO) {
-        stage = if (stage == Stage.RESULT) Stage.DETAILS else Stage.INTRO
+        when {
+            stage == Stage.RESULT -> stage = Stage.DETAILS
+            addingUser -> onCancel?.invoke()
+            else -> stage = Stage.INTRO
+        }
     }
 
     AnimatedContent(targetState = stage, label = "onboarding") { s ->
         when (s) {
             Stage.INTRO -> IntroStage(onDone = { stage = Stage.DETAILS })
             Stage.DETAILS -> Column(Modifier.fillMaxSize()) {
-                StageHeader("About you", "We use this to estimate how much energy your body needs each day.")
+                StageHeader(
+                    if (addingUser) "New user" else "About you",
+                    if (addingUser) "Each user gets their own targets, food log and progress."
+                    else "We use this to estimate how much energy your body needs each day.",
+                )
                 ProfileForm(
                     initial = profile,
-                    submitLabel = "Calculate my target",
+                    submitLabel = "Calculate target",
                     modifier = Modifier.weight(1f),
-                    onSubmit = { profile = it; stage = Stage.RESULT },
+                    askWaist = true,
+                    initialWaist = waist,
+                    onSubmit = { p, w -> profile = p; waist = w; stage = Stage.RESULT },
                 )
             }
             Stage.RESULT -> {
@@ -101,7 +119,12 @@ fun OnboardingScreen(onFinish: (UserProfile, Int) -> Unit) {
                     // Profile is lost after process death; go back and ask again.
                     LaunchedEffect(Unit) { stage = Stage.DETAILS }
                 } else {
-                    ResultStage(p, onBack = { stage = Stage.DETAILS }, onStart = { kcal -> onFinish(p, kcal) })
+                    ResultStage(
+                        p,
+                        startLabel = if (addingUser) "Create profile" else "Start tracking",
+                        onBack = { stage = Stage.DETAILS },
+                        onStart = { kcal -> onFinish(p, kcal, waist) },
+                    )
                 }
             }
         }
@@ -180,7 +203,9 @@ fun ProfileForm(
     initial: UserProfile?,
     submitLabel: String,
     modifier: Modifier = Modifier,
-    onSubmit: (UserProfile) -> Unit,
+    askWaist: Boolean = false,
+    initialWaist: Double? = null,
+    onSubmit: (UserProfile, Double?) -> Unit,
 ) {
     var name by rememberSaveable { mutableStateOf(initial?.name ?: "") }
     var sex by rememberSaveable { mutableStateOf(initial?.sex) }
@@ -189,6 +214,7 @@ fun ProfileForm(
     var weight by rememberSaveable { mutableStateOf(initial?.weightKg?.let { fmt(it) } ?: "") }
     var activity by rememberSaveable { mutableStateOf(initial?.activity) }
     var goal by rememberSaveable { mutableStateOf(initial?.goal) }
+    var waist by rememberSaveable { mutableStateOf(initialWaist?.let { fmt(it) } ?: "") }
     var showErrors by remember { mutableStateOf(false) }
 
     val ageVal = age.toIntOrNull()
@@ -197,7 +223,9 @@ fun ProfileForm(
     val ageOk = ageVal != null && ageVal in 13..100
     val heightOk = heightVal != null && heightVal in 100.0..250.0
     val weightOk = weightVal != null && weightVal in 25.0..300.0
-    val valid = name.isNotBlank() && sex != null && ageOk && heightOk && weightOk && activity != null && goal != null
+    val waistVal = waist.toDoubleOrNull()
+    val waistOk = waist.isBlank() || (waistVal != null && waistVal in 40.0..200.0)
+    val valid = waistOk && name.isNotBlank() && sex != null && ageOk && heightOk && weightOk && activity != null && goal != null
 
     Column(modifier.fillMaxSize()) {
         Column(
@@ -226,6 +254,11 @@ fun ProfileForm(
             }
             NumberField(weight, { weight = it.take(5) }, "Current weight", suffix = "kg",
                 isError = showErrors && !weightOk)
+            if (askWaist) {
+                NumberField(waist, { waist = it.take(5) }, "Waist (optional)", suffix = "cm",
+                    isError = !waistOk,
+                    supportingText = "For a better body fat estimate. Measure at belly-button level, relaxed.")
+            }
 
             SectionTitle("Activity level")
             ActivityLevel.entries.forEach { a ->
@@ -250,7 +283,8 @@ fun ProfileForm(
         Button(
             onClick = {
                 if (valid) {
-                    onSubmit(UserProfile(name.trim(), sex!!, ageVal!!, heightVal!!, weightVal!!, activity!!, goal!!))
+                    onSubmit(UserProfile(name.trim(), sex!!, ageVal!!, heightVal!!, weightVal!!, activity!!, goal!!),
+                        if (askWaist) waistVal else null)
                 } else {
                     showErrors = true
                 }
@@ -269,7 +303,7 @@ private fun ErrorText(text: String) {
 // ---------- Stage 3: calorie result ----------
 
 @Composable
-private fun ResultStage(profile: UserProfile, onBack: () -> Unit, onStart: (Int) -> Unit) {
+private fun ResultStage(profile: UserProfile, startLabel: String, onBack: () -> Unit, onStart: (Int) -> Unit) {
     val b = remember(profile) { CalorieCalculator.breakdown(profile) }
     var kcalText by rememberSaveable { mutableStateOf(b.recommendedKcal.toString()) }
     val kcal = kcalText.toIntOrNull()
@@ -336,7 +370,7 @@ private fun ResultStage(profile: UserProfile, onBack: () -> Unit, onStart: (Int)
                 enabled = kcalOk,
                 modifier = Modifier.weight(1f).height(56.dp),
                 shape = MaterialTheme.shapes.medium,
-            ) { Text("Start tracking") }
+            ) { Text(startLabel) }
         }
     }
 }

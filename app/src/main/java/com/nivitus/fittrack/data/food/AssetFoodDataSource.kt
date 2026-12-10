@@ -4,6 +4,7 @@ import android.content.Context
 import android.util.Log
 import com.nivitus.fittrack.data.model.FoodItem
 import com.nivitus.fittrack.data.model.Nutrients
+import com.nivitus.fittrack.data.model.Preparation
 import com.nivitus.fittrack.data.model.Serving
 import kotlinx.coroutines.Dispatchers
 import kotlinx.coroutines.withContext
@@ -26,6 +27,9 @@ class AssetFoodDataSource(
 
     override suspend fun getById(id: String): FoodItem? =
         withContext(Dispatchers.Default) { delegate.getById(id) }
+
+    /** All foods (used to resolve ids in bulk, e.g. favourites). */
+    suspend fun all(): List<FoodItem> = withContext(Dispatchers.Default) { delegate.all }
 
     /** Call early (e.g. at app start) so the first search is instant. */
     suspend fun warmUp() = withContext(Dispatchers.IO) { delegate; Unit }
@@ -53,6 +57,12 @@ class AssetFoodDataSource(
                         Serving(s.getString("l"), s.getDouble("g"))
                     }
                 } ?: emptyList()
+                val preparations = o.optJSONArray("pr")?.let { pr ->
+                    (0 until pr.length()).map { j ->
+                        val p = pr.getJSONObject(j)
+                        Preparation(p.getString("l"), p.getDouble("y"), p.optDouble("f", 0.0))
+                    }
+                } ?: emptyList()
                 out.add(
                     FoodItem(
                         id = o.getString("id"),
@@ -75,6 +85,7 @@ class AssetFoodDataSource(
                         ),
                         servings = servings,
                         warning = o.optString("warn", "").ifBlank { null },
+                        preparations = preparations,
                     )
                 )
             }
